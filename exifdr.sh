@@ -608,6 +608,7 @@ save_learned_pattern() {
 
   if ! grep -Fxq "$pattern" "$PATTERN_STORE"; then
     echo "$pattern" >> "$PATTERN_STORE"
+    LEARNED_PATTERNS+=("$pattern")  # reuse it for the remaining files too
     echo -e "${GREEN}✅ Saved new learned pattern to ${PATTERN_STORE}.${RESET}"
   fi
 }
@@ -708,7 +709,7 @@ input_file_datetime() {
   local fname="$1"
   FILE_DATETIME=""
 
-  echo -e "\n${YELLOW}⚠️  Unable to extract datetime from filename:${RESET} ${BOLD}${CURRENT_FILE}${RESET}"
+  echo -e "\n${YELLOW}⚠️  Unable to extract datetime from filename:${RESET} ${BOLD}${fname}${RESET}"
   echo -e "${CYAN}Please enter a regex pattern with exactly 6 capture groups for YYYY MM DD HH MM SS.${RESET}"
   echo -e "📌 Example: ${GREEN}IMG_([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})${RESET}"
 
@@ -734,7 +735,7 @@ input_file_datetime() {
 }
 
 get_file_datetime() {
-  local fname="$1"
+  local fname="${1##*/}"  # match on the name only, never the directory
   FILE_DATETIME=""
 
   # 1) If CLI pattern provided, try it first
@@ -781,7 +782,7 @@ prompt_user_choices() {
   if [[ "$NO_DRY" == "true" ]]; then
     DRY=""
   elif [[ "$DRY" == "true" ]]; then
-    DRY="-n"
+    DRY="true"
   elif [[ "$INTERACTIVE" == "true" ]]; then
     echo ""
     while true; do
@@ -789,7 +790,7 @@ prompt_user_choices() {
       check_user_cancel "$choice"
       case "$choice" in
         [Yy])
-          DRY="-n"
+          DRY="true"
           echo -e "${YELLOW}⚠️  Dry run mode enabled.${RESET}"
           break
           ;;
@@ -808,7 +809,7 @@ prompt_user_choices() {
   fi
 
   # === 2. Overwrite logic ===
-  if [[ "$DRY" == "-n" || "$NO_OVERWRITE" == "true" ]]; then
+  if [[ "$DRY" == "true" || "$NO_OVERWRITE" == "true" ]]; then
     EXIF_FLAGS=""
   elif [[ "$OVERWRITE" == "true" ]]; then
     EXIF_FLAGS="-overwrite_original"
@@ -837,7 +838,7 @@ prompt_user_choices() {
 
   # === 3. Final status summary ===
   echo ""
-  if [[ "$DRY" == "-n" ]]; then
+  if [[ "$DRY" == "true" ]]; then
     echo -e "${YELLOW}⚠️  Dry run: No actual changes will be made.${RESET}"
   else
     echo -e "${GREEN}✅ Real changes will be written.${RESET}"
@@ -941,7 +942,18 @@ update_exif() {
 
     local file="$1"
     local param=("${!2}")
-    if exiftool $DRY $EXIF_FLAGS "${param[@]}" -- "$file" >> "$LOG_FILE" 2>&1; then
+
+    # exiftool has no simulate switch (-n only disables print conversion),
+    # so a dry run must never call it with write arguments.
+    if [[ "$DRY" == "true" ]]; then
+      echo -e "\n🔍 [dry run] ${file##*/}: ${param[*]}"
+      echo "[dry run] $file: ${param[*]}" >> "$LOG_FILE"
+      ((UPDATED++))
+      echo "$file" >> "$UPDATED_FILE"
+      return 0
+    fi
+
+    if exiftool $EXIF_FLAGS "${param[@]}" -- "$file" >> "$LOG_FILE" 2>&1; then
       ((UPDATED++))
       echo "$file" >> "$UPDATED_FILE"
     else
@@ -964,7 +976,7 @@ update_exif() {
       offset)
         PARAM=("-AllDates+=$OFFSET") ;;
       filename)
-        if ! get_file_datetime "$img"; then
+        if ! get_file_datetime "$img" || ! validate_timestamp "$FILE_DATETIME"; then
           echo -e "\n${YELLOW}⚠️  Skipping: ${img##*/} — no valid datetime in filename${RESET}"
           ((SKIPPED++))
           echo "$img" >> "$SKIPPED_FILE"
@@ -1016,7 +1028,7 @@ update_exif() {
       offset)
         PARAM=("-CreateDate+=$OFFSET" "-ModifyDate+=$OFFSET" "-TrackCreateDate+=$OFFSET" "-MediaCreateDate+=$OFFSET") ;;
       filename)
-        if ! get_file_datetime "$vid"; then
+        if ! get_file_datetime "$vid" || ! validate_timestamp "$FILE_DATETIME"; then
           echo -e "\n${YELLOW}⚠️  Skipping: ${vid##*/} — no valid datetime in filename${RESET}"
           ((SKIPPED++))
           echo "$vid" >> "$SKIPPED_FILE"
@@ -1053,13 +1065,13 @@ update_exif() {
 
   done
 
-  echo -e "\n\n✅ ${GREEN}Done:${RESET} $UPDATED updated, $SKIPPED skipped, ${RED}$FAILED failed.${RESET}"
+  echo -e "\n\n✅ ${GREEN}Done:${RESET} $UPDATED $([[ "$DRY" == "true" ]] && echo "would be updated" || echo "updated"), $SKIPPED skipped, ${RED}$FAILED failed.${RESET}"
 }
 
 print_summary() {
   printf "\r%s\n" " "
   echo -e "\n🎉 ${GREEN}Update Summary${RESET}"
-  echo -e "✅ Updated: ${GREEN}${UPDATED}${RESET}"
+  echo -e "✅ $([[ "$DRY" == "true" ]] && echo "Would update" || echo "Updated"): ${GREEN}${UPDATED}${RESET}"
 
   if [[ "$LOG" == "true" ]]; then
     if [[ -s "$UPDATED_FILE" ]]; then
@@ -1081,7 +1093,7 @@ print_summary() {
     cat "$FAILED_FILE"
   fi
 
-  echo -e "${GREEN}✅ Exif update completed!${RESET}"
+  echo -e "${GREEN}✅ $([[ "$DRY" == "true" ]] && echo "Dry run completed, no files changed." || echo "Exif update completed!")${RESET}"
 }
 
 #########
